@@ -21,41 +21,62 @@ env:
   VELA_VERSION: v1.11.0
 
 jobs:
+  # Pull requests run with a read-only token and never log in or push, so a
+  # pull request branch's code never sees a token that can write packages.
+  build-images:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@8ade135a41bc03ea155e62e844d188df1ea18608 # v4.1.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
+      - uses: docker/setup-buildx-action@6524bf65af31da8d45b59e8c27de4bd072b392f5 # v3.8.0
+
+      - uses: docker/build-push-action@471d1dc4e07e5cdedd4c2171150001c434f0b7a4 # v6.15.0
+        name: Build cloudshell
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          build-args: |
+            VERSION=pr-${{ github.event.pull_request.number }}
+            VELA_VERSION=${{ env.VELA_VERSION }}
+          tags: |-
+            docker.io/oamdev/cloudshell:pr-${{ github.event.pull_request.number }}
+
+  # Publishes from main and from version tags only, including a manual dispatch,
+  # so no other branch can push a tag to the registries.
   publish-images:
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@8ade135a41bc03ea155e62e844d188df1ea18608 # v4.1.1
+        with:
+          persist-credentials: false
       - name: Get the version
         id: get_version
         run: |
-          # Every branch of this has to produce a valid image tag, including the
-          # pull request refs, which are not pushed but are still tagged.
           case "${GITHUB_REF}" in
-            refs/tags/*)     VERSION=${GITHUB_REF#refs/tags/} ;;
-            refs/heads/main) VERSION=latest ;;
-            refs/pull/*)     VERSION=pr-$(echo "${GITHUB_REF}" | cut -d/ -f3) ;;
-            *)               VERSION=$(echo "${GITHUB_REF#refs/heads/}" | tr '/' '-') ;;
+            refs/tags/*) VERSION=${GITHUB_REF#refs/tags/} ;;
+            *)           VERSION=latest ;;
           esac
-          echo "VERSION=${VERSION}" >> $GITHUB_OUTPUT
-      - name: Get git revision
-        id: vars
-        shell: bash
-        run: |
-          echo "git_revision=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
-      # Skipped on pull requests: nothing is pushed there, and a fork's run has
-      # no access to the registry secrets.
+          echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
       - name: Login ghcr.io
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Login docker.io
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
         with:
           registry: docker.io
@@ -73,7 +94,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           build-args: |
             VERSION=${{ steps.get_version.outputs.VERSION }}
             VELA_VERSION=${{ env.VELA_VERSION }}
